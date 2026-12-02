@@ -43,3 +43,19 @@ func TestVerifyNeedsAnExportFolder(t *testing.T) {
 		t.Fatal("expected an error for a folder without SHA256SUMS")
 	}
 }
+
+func TestEmptyLibraryStillVerifies(t *testing.T) {
+	f := newFakeLakeview(t)
+	dir := t.TempDir()
+	if _, err := Run(context.Background(), options(f, dir)); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := Verify(dir)
+	if err != nil {
+		t.Fatalf("verify of an empty export: %v", err)
+	}
+	if report.Checked != 0 || len(report.Problems) != 0 {
+		t.Fatalf("report = %+v", report)
+	}
+}
