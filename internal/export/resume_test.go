@@ -16,7 +16,7 @@ func TestRunStartsANewExportWhenTheSavedOneFailed(t *testing.T) {
 	f.failReason = "too_many_objects"
 	f.addObject("vid_a", "vid_a/source.mp4", "original")
 	dir := t.TempDir()
-	writeState(t, dir, `{"export_id":"exp_old","tiers":["assets"]}`)
+	saveState(t, dir, `{"export_id":"exp_old","tiers":["assets"]}`)
 
 	if _, err := Run(context.Background(), options(f, dir)); err != nil {
 		t.Fatal(err)
@@ -31,7 +31,7 @@ func TestRunStartsANewExportWhenTheTiersChanged(t *testing.T) {
 	f := newFakeLakeview(t)
 	f.addObject("vid_a", "vid_a/source.mp4", "original")
 	dir := t.TempDir()
-	writeState(t, dir, `{"export_id":"exp_1","tiers":["assets"]}`)
+	saveState(t, dir, `{"export_id":"exp_1","tiers":["assets"]}`)
 	o := options(f, dir)
 	o.Tiers = []string{"assets", "renditions"}
 
@@ -48,7 +48,7 @@ func TestRunStopsOnAStatusItDoesNotKnow(t *testing.T) {
 	f := newFakeLakeview(t)
 	f.statuses = []string{"expired"}
 	dir := t.TempDir()
-	writeState(t, dir, `{"export_id":"exp_1","tiers":["assets"]}`)
+	saveState(t, dir, `{"export_id":"exp_1","tiers":["assets"]}`)
 
 	_, err := Run(context.Background(), options(f, dir))
 
@@ -62,7 +62,7 @@ func TestRunDownloadsAgainWhenThePartFileIsLongerThanTheObject(t *testing.T) {
 	f.badETag = "0123456789abcdef0123456789abcdef-2" // multipart: no MD5 to compare with
 	f.addObject("vid_a", "vid_a/source.mp4", "0123456789")
 	dir := t.TempDir()
-	writeState(t, dir, `{"export_id":"exp_1","tiers":["assets"]}`)
+	saveState(t, dir, `{"export_id":"exp_1","tiers":["assets"]}`)
 	if err := os.MkdirAll(filepath.Join(dir, "files", "vid_a"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -117,9 +117,109 @@ func TestRunRetriesADownloadThatGoesQuiet(t *testing.T) {
 	}
 }
 
-func writeState(t *testing.T, dir, state string) {
+func saveState(t *testing.T, dir, state string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, stateFile), []byte(state), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRunRefreshesTheMetadataAfterAnInterruptedNewExport(t *testing.T) {
+	f := newFakeLakeview(t)
+	f.addObject("vid_a", "vid_a/source.mp4", "original")
+	dir := t.TempDir()
+	if _, err := Run(context.Background(), options(f, dir)); err != nil {
+		t.Fatal(err)
+	}
+	f.titleTail = " (renamed)"
+	f.badETag = "00000000000000000000000000000000"
+	f.addObject("vid_b", "vid_b/source.mp4", "new video")
+	o := options(f, dir)
+	o.New = true
+	if _, err := Run(context.Background(), o); err == nil {
+		t.Fatal("expected the --new run to stop on the bad checksum")
+	}
+	f.badETag = ""
+
+	if _, err := Run(context.Background(), options(f, dir)); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := readFile(t, filepath.Join(dir, "metadata", "vid_a.json")); !strings.Contains(got, "Title vid_a (renamed)") {
+		t.Fatalf("metadata = %s", got)
+	}
+}
+
+func TestRunSkipsTheDetailsOfAVideoDeletedMeanwhile(t *testing.T) {
+	f := newFakeLakeview(t)
+	f.addObject("vid_a", "vid_a/source.mp4", "a")
+	f.addObject("vid_gone", "vid_gone/source.mp4", "b")
+	f.goneVideos = map[string]bool{"vid_gone": true}
+	dir := t.TempDir()
+
+	if _, err := Run(context.Background(), options(f, dir)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, "metadata", "vid_a.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunListsAFileFetchedAgainOnlyOnce(t *testing.T) {
+	f := newFakeLakeview(t)
+	f.addObject("vid_a", "vid_a/source.mp4", "original")
+	dir := t.TempDir()
+	if _, err := Run(context.Background(), options(f, dir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "files", "vid_a", "source.mp4")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Run(context.Background(), options(f, dir)); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := readFile(t, filepath.Join(dir, "SHA256SUMS")); got != sha("original")+"  files/vid_a/source.mp4\n" {
+		t.Fatalf("SHA256SUMS = %q", got)
+	}
+}
+
+func TestRunKeepsGoingThroughManyDropsThatMakeProgress(t *testing.T) {
+	f := newFakeLakeview(t)
+	f.dropsLeft = 6
+	f.addObject("vid_a", "vid_a/source.mp4", "0123456789abcdefghij")
+	dir := t.TempDir()
+
+	if _, err := Run(context.Background(), options(f, dir)); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := readFile(t, filepath.Join(dir, "files", "vid_a", "source.mp4")); got != "0123456789abcdefghij" {
+		t.Fatalf("file = %q", got)
+	}
+}
+
+func TestRunRestartsAFileWhenStorageSendsTheWrongRange(t *testing.T) {
+	f := newFakeLakeview(t)
+	f.badETag = "0123456789abcdef0123456789abcdef-2"
+	f.ignoreRangeStart = true
+	f.addObject("vid_a", "vid_a/source.mp4", "0123456789")
+	dir := t.TempDir()
+	saveState(t, dir, `{"export_id":"exp_1","tiers":["assets"],"metadata_done":true}`)
+	if err := os.MkdirAll(filepath.Join(dir, "files", "vid_a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "files", "vid_a", "source.mp4.part"), []byte("01234"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Run(context.Background(), options(f, dir)); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := readFile(t, filepath.Join(dir, "files", "vid_a", "source.mp4")); got != "0123456789" {
+		t.Fatalf("file = %q", got)
 	}
 }

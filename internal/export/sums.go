@@ -38,9 +38,14 @@ func (s *sumsFile) has(rel string) bool {
 	return s.seen[rel]
 }
 
+// add lists a finished file. A file listed before, then deleted and fetched again, has its line
+// replaced, so verify counts it once.
 func (s *sumsFile) add(rel, sha string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.seen[rel] {
+		return s.replace(rel, sha)
+	}
 	f, err := os.OpenFile(s.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return err
@@ -51,6 +56,21 @@ func (s *sumsFile) add(rel, sha string) error {
 	}
 	s.seen[rel] = true
 	return f.Close()
+}
+
+func (s *sumsFile) replace(rel, sha string) error {
+	lines, err := readSums(filepath.Dir(s.path))
+	if err != nil {
+		return err
+	}
+	var b strings.Builder
+	for _, l := range lines {
+		if l.path == rel {
+			l.sha = sha
+		}
+		fmt.Fprintf(&b, "%s  %s\n", l.sha, l.path)
+	}
+	return writeAtomically(s.path, []byte(b.String()))
 }
 
 type sumLine struct{ sha, path string }

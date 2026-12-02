@@ -17,11 +17,23 @@ import (
 type savedState struct {
 	ExportID string   `json:"export_id"`
 	Tiers    []string `json:"tiers"`
+	// MetadataDone is false until a run of this export has written every Video's details. A
+	// new export is for a library that may have changed, so its first full run reads them all
+	// again, even when an earlier run of it stopped halfway.
+	MetadataDone bool `json:"metadata_done"`
+}
+
+func writeState(dir string, state savedState) error {
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, stateFile), raw, 0o600)
 }
 
 // startOrResume goes on with the saved export when it asked for the same tiers and can still
-// be downloaded; otherwise it starts a new one.
-func startOrResume(ctx context.Context, o Options) (lakeview.Export, error) {
+// be downloaded; otherwise it starts a new one. It returns the state to save once done.
+func startOrResume(ctx context.Context, o Options) (lakeview.Export, savedState, error) {
 	saved := readState(o.Dir)
 	switch {
 	case o.New || saved.ExportID == "":
@@ -33,22 +45,22 @@ func startOrResume(ctx context.Context, o Options) (lakeview.Export, error) {
 		case lakeview.IsStatus(err, 404):
 			fmt.Fprintf(o.Log, "export %s is gone; starting a new one\n", saved.ExportID)
 		case err != nil:
-			return lakeview.Export{}, err
+			return lakeview.Export{}, saved, err
 		case exp.Status == "failed" || exp.Status == "cancelled":
 			fmt.Fprintf(o.Log, "export %s %s; starting a new one\n", saved.ExportID, exp.Status)
 		default:
 			fmt.Fprintf(o.Log, "resuming export %s\n", saved.ExportID)
-			return exp, nil
+			return exp, saved, nil
 		}
 	}
 
 	exp, err := o.Client.CreateExport(ctx, o.Tiers)
 	if err != nil {
-		return lakeview.Export{}, fmt.Errorf("starting the export: %w", err)
+		return lakeview.Export{}, saved, fmt.Errorf("starting the export: %w", err)
 	}
 	fmt.Fprintf(o.Log, "started export %s\n", exp.ID)
-	state, _ := json.Marshal(savedState{ExportID: exp.ID, Tiers: o.Tiers})
-	return exp, os.WriteFile(filepath.Join(o.Dir, stateFile), state, 0o600)
+	state := savedState{ExportID: exp.ID, Tiers: o.Tiers}
+	return exp, state, writeState(o.Dir, state)
 }
 
 func readState(dir string) savedState {
@@ -70,6 +82,9 @@ func waitUntilBuilt(ctx context.Context, o Options, exp lakeview.Export) (lakevi
 	for {
 		switch exp.Status {
 		case "succeeded":
+			if exp.Manifest == nil {
+				return exp, fmt.Errorf("export %s has succeeded but lists no files; run again with --new", exp.ID)
+			}
 			return exp, nil
 		case "failed", "cancelled":
 			return exp, exportFailed(exp)

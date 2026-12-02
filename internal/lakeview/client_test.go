@@ -48,3 +48,24 @@ func TestClientReportsTheAPIErrorDetail(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestClientRetriesAServerError(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"id":"exp_1","attributes":{"status":"running"}},"meta":{}}`))
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "tok")
+	c.Sleep = func(context.Context, time.Duration) error { return nil }
+
+	exp, err := c.GetExport(context.Background(), "exp_1")
+
+	if err != nil || exp.Status != "running" || calls != 2 {
+		t.Fatalf("export = %+v, err = %v, calls = %d", exp, err, calls)
+	}
+}

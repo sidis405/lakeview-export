@@ -110,9 +110,15 @@ func downloadObject(ctx context.Context, o Options, urls *urlSource, sums *sumsF
 		if signed == "" {
 			return false, fmt.Errorf("%s is no longer in the export", obj.Key)
 		}
+		before := fileSize(part)
 		etag, err = fetchInto(ctx, signed, part)
 		if err == nil {
 			break
+		}
+		// The caps are for a file that makes no progress. A long download that keeps moving may
+		// drop and outlive its URL many times.
+		if fileSize(part) > before {
+			refetches, retries = 0, 0
 		}
 		switch {
 		case errors.Is(err, errExpired) && refetches < maxRefetchesPerObject:
@@ -144,6 +150,14 @@ func downloadObject(ctx context.Context, o Options, urls *urlSource, sums *sumsF
 	return true, sums.add(rel, sha)
 }
 
+func fileSize(path string) int64 {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return info.Size()
+}
+
 type transientError struct{ err error }
 
 func (e transientError) Error() string { return e.err.Error() }
@@ -157,10 +171,7 @@ func isTransient(err error) bool {
 // fetchInto downloads signed into part, going on from part's current size. It returns the
 // object's ETag, without quotes.
 func fetchInto(ctx context.Context, signed, part string) (string, error) {
-	var offset int64
-	if info, err := os.Stat(part); err == nil {
-		offset = info.Size()
-	}
+	offset := fileSize(part)
 
 	// The timer cancels the request when nothing arrives for idleTimeout; every read resets it.
 	reqCtx, cancel := context.WithCancel(ctx)

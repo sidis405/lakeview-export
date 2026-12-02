@@ -56,7 +56,7 @@ func Run(ctx context.Context, o Options) (Summary, error) {
 		return Summary{}, err
 	}
 
-	exp, err := startOrResume(ctx, o)
+	exp, state, err := startOrResume(ctx, o)
 	if err != nil {
 		return Summary{}, err
 	}
@@ -89,7 +89,11 @@ func Run(ctx context.Context, o Options) (Summary, error) {
 	if err != nil {
 		return summary, err
 	}
-	if err := writeMetadata(ctx, o, m.Videos, o.New); err != nil {
+	if err := writeMetadata(ctx, o, m.Videos, !state.MetadataDone); err != nil {
+		return summary, err
+	}
+	state.MetadataDone = true
+	if err := writeState(o.Dir, state); err != nil {
 		return summary, err
 	}
 	fmt.Fprintf(o.Log, "done: %d downloaded, %d already there, %d videos\n", summary.Downloaded, summary.Skipped, len(m.Videos))
@@ -165,8 +169,8 @@ func writeManifest(dir string, m *lakeview.Manifest) error {
 	return os.WriteFile(filepath.Join(dir, "export.json"), append(raw, '\n'), 0o644)
 }
 
-// writeMetadata skips a Video whose file is there from an earlier run, unless refresh is set:
-// a new export is for a library that changed, titles and descriptions included.
+// writeMetadata skips a Video whose file is there from an earlier run, unless refresh is set.
+// A Video deleted since the export was built is left out; the next export won't list it.
 func writeMetadata(ctx context.Context, o Options, videos []lakeview.Video, refresh bool) error {
 	for _, v := range videos {
 		path, _ := localPath(o.Dir, "metadata", v.ID+".json")
@@ -174,6 +178,10 @@ func writeMetadata(ctx context.Context, o Options, videos []lakeview.Video, refr
 			continue
 		}
 		raw, err := o.Client.GetVideo(ctx, v.ID)
+		if lakeview.IsStatus(err, 404) {
+			fmt.Fprintf(o.Log, "video %s was deleted since the export was built; no details saved\n", v.ID)
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("reading video %s: %w", v.ID, err)
 		}
@@ -210,7 +218,7 @@ func writeAtomically(path string, content []byte) error {
 // localPath joins a server-given name under dir/sub and refuses one that would land outside it.
 func localPath(dir, sub, name string) (string, error) {
 	rel := filepath.FromSlash(name)
-	if name == "" || strings.Contains(name, `\`) || !filepath.IsLocal(rel) {
+	if name == "" || strings.ContainsAny(name, "\\\n\r") || !filepath.IsLocal(rel) {
 		return "", fmt.Errorf("unsafe name %q in the export: it would be written outside %s", name, filepath.Join(dir, sub))
 	}
 	return filepath.Join(dir, sub, rel), nil

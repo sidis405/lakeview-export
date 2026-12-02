@@ -21,8 +21,9 @@ import (
 // DefaultBaseURL is production. The API paths below it start with /v1.
 const DefaultBaseURL = "https://withlakeview.com/api"
 
-// The exports rate limit is per token and per minute, so a few waits are enough to get through it.
-const maxRateLimitWaits = 5
+// The exports rate limit is per token and per minute, so a few waits are enough to get through
+// it. The same number of tries covers a dropped connection or a 5xx during a deploy.
+const maxWaits = 5
 
 type Client struct {
 	baseURL   string
@@ -152,7 +153,13 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, idemp
 
 		resp, err := c.http.Do(req)
 		if err != nil {
-			return nil, err
+			if ctx.Err() != nil || waits >= maxWaits {
+				return nil, err
+			}
+			if err := c.Sleep(ctx, time.Duration(waits+1)*2*time.Second); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		raw, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
@@ -160,8 +167,14 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, idemp
 			return nil, err
 		}
 
-		if resp.StatusCode == http.StatusTooManyRequests && waits < maxRateLimitWaits {
+		if resp.StatusCode == http.StatusTooManyRequests && waits < maxWaits {
 			if err := c.Sleep(ctx, retryAfter(resp.Header.Get("Retry-After"))); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if resp.StatusCode >= 500 && waits < maxWaits {
+			if err := c.Sleep(ctx, time.Duration(waits+1)*2*time.Second); err != nil {
 				return nil, err
 			}
 			continue

@@ -33,6 +33,10 @@ type fakeLakeview struct {
 	failedIDs  map[string]bool // exports that answer failed whatever statuses says
 	titleTail  string          // appended to every Video title, to show a library that changed
 	stallOnce  bool            // the first storage GET sends half the file, then goes quiet
+	dropsLeft  int             // storage GETs that send 3 bytes and then cut the connection
+	goneVideos map[string]bool // Videos that answer 404, deleted after the export was built
+	// ignoreRangeStart answers a Range request with the whole file as a 206, as a broken proxy would
+	ignoreRangeStart bool
 
 	creates      int
 	createBodies []string
@@ -106,6 +110,10 @@ func (f *fakeLakeview) handle(w http.ResponseWriter, r *http.Request) {
 		f.writeExport(w, id, status)
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/videos/"):
 		id := strings.TrimPrefix(r.URL.Path, "/api/v1/videos/")
+		if f.goneVideos[id] {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		_, _ = fmt.Fprintf(w, `{"data":{"type":"videos","id":%q,"attributes":{"title":"Title %s%s"}}}`, id, id, f.titleTail)
 	default:
 		w.WriteHeader(http.StatusNotFound)
@@ -180,12 +188,34 @@ func (f *fakeLakeview) serveStorage(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		return
 	}
+	start := 0
+	if rangeHeader != "" {
+		start, _ = strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(rangeHeader, "bytes="), "-"))
+	}
+	if f.dropsLeft > 0 && start < len(content) {
+		f.dropsLeft--
+		end := min(start+3, len(content))
+		w.Header().Set("Content-Length", strconv.Itoa(len(content)-start))
+		if rangeHeader != "" {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(content)-1, len(content)))
+			w.WriteHeader(http.StatusPartialContent)
+		}
+		_, _ = w.Write(content[start:end])
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}
+	if f.ignoreRangeStart && rangeHeader != "" {
+		f.ignoreRangeStart = false
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(content)-1, len(content)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(content)
+		return
+	}
 	if rangeHeader == "" {
 		w.Header().Set("Content-Length", strconv.Itoa(len(content)))
 		_, _ = w.Write(content)
 		return
 	}
-	start, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(rangeHeader, "bytes="), "-"))
 	if start >= len(content) {
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", len(content)))
 		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
