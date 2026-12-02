@@ -13,6 +13,11 @@ import (
 	"time"
 )
 
+var (
+	errExpired = errors.New("the download URL expired")
+	errGone    = errors.New("storage no longer holds the file")
+)
+
 // A download that receives nothing for this long is dropped and retried from where it stopped,
 // for a connection left half-open after the laptop slept or changed network.
 var idleTimeout = time.Minute
@@ -30,7 +35,7 @@ func fetchInto(ctx context.Context, signed, part string) (string, error) {
 	defer cancel()
 	idle := time.AfterFunc(idleTimeout, cancel)
 	defer idle.Stop()
-	quiet := func(err error) error {
+	transient := func(err error) error {
 		if ctx.Err() == nil && reqCtx.Err() != nil {
 			return transientError{fmt.Errorf("storage sent nothing for %s", idleTimeout)}
 		}
@@ -46,7 +51,7 @@ func fetchInto(ctx context.Context, signed, part string) (string, error) {
 	}
 	resp, err := storage.Do(req)
 	if err != nil {
-		return "", quiet(err)
+		return "", transient(err)
 	}
 	defer resp.Body.Close()
 	etag := strings.Trim(resp.Header.Get("ETag"), `"`)
@@ -103,7 +108,7 @@ func fetchInto(ctx context.Context, signed, part string) (string, error) {
 	}
 	// Only a failed read is worth retrying; a full disk is not.
 	if readErr != nil {
-		return "", quiet(readErr)
+		return "", transient(readErr)
 	}
 	if copyErr != nil {
 		return "", copyErr

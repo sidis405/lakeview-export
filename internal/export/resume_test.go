@@ -66,12 +66,7 @@ func TestRunDownloadsAgainWhenThePartFileIsLongerThanTheObject(t *testing.T) {
 	f.addObject("vid_a", "vid_a/source.mp4", "0123456789")
 	dir := t.TempDir()
 	saveState(t, dir, `{"export_id":"exp_1","tiers":["assets"]}`)
-	if err := os.MkdirAll(filepath.Join(dir, "files", "vid_a"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "files", "vid_a", "source.mp4.part"), []byte("0123456789STALE"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	savePart(t, dir, "vid_a/source.mp4", "0123456789STALE")
 
 	if _, err := Run(context.Background(), options(f, dir)); err != nil {
 		t.Fatal(err)
@@ -120,13 +115,6 @@ func TestRunRetriesADownloadThatGoesQuiet(t *testing.T) {
 	}
 }
 
-func saveState(t *testing.T, dir, state string) {
-	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, stateFile), []byte(state), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestRunRefreshesTheMetadataAfterAnInterruptedNewExport(t *testing.T) {
 	f := newFakeLakeview(t)
 	f.addObject("vid_a", "vid_a/source.mp4", "original")
@@ -150,22 +138,6 @@ func TestRunRefreshesTheMetadataAfterAnInterruptedNewExport(t *testing.T) {
 
 	if got := readFile(t, filepath.Join(dir, "metadata", "vid_a.json")); !strings.Contains(got, "Title vid_a (renamed)") {
 		t.Fatalf("metadata = %s", got)
-	}
-}
-
-func TestRunSkipsTheDetailsOfAVideoDeletedMeanwhile(t *testing.T) {
-	f := newFakeLakeview(t)
-	f.addObject("vid_a", "vid_a/source.mp4", "a")
-	f.addObject("vid_gone", "vid_gone/source.mp4", "b")
-	f.goneVideos = map[string]bool{"vid_gone": true}
-	dir := t.TempDir()
-
-	if _, err := Run(context.Background(), options(f, dir)); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := os.Stat(filepath.Join(dir, "metadata", "vid_a.json")); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -211,12 +183,7 @@ func TestRunRestartsAFileWhenStorageSendsTheWrongRange(t *testing.T) {
 	f.addObject("vid_a", "vid_a/source.mp4", "0123456789")
 	dir := t.TempDir()
 	saveState(t, dir, `{"export_id":"exp_1","tiers":["assets"],"metadata_done":true}`)
-	if err := os.MkdirAll(filepath.Join(dir, "files", "vid_a"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "files", "vid_a", "source.mp4.part"), []byte("01234"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	savePart(t, dir, "vid_a/source.mp4", "01234")
 
 	if _, err := Run(context.Background(), options(f, dir)); err != nil {
 		t.Fatal(err)
@@ -227,7 +194,7 @@ func TestRunRestartsAFileWhenStorageSendsTheWrongRange(t *testing.T) {
 	}
 }
 
-func TestRunSkipsTheFilesOfAVideoDeletedMeanwhile(t *testing.T) {
+func TestRunSkipsAVideoDeletedMeanwhile(t *testing.T) {
 	f := newFakeLakeview(t)
 	f.addObject("vid_a", "vid_a/source.mp4", "a")
 	f.addObject("vid_gone", "vid_gone/source.mp4", "b")
@@ -242,16 +209,19 @@ func TestRunSkipsTheFilesOfAVideoDeletedMeanwhile(t *testing.T) {
 	if strings.Contains(readFile(t, filepath.Join(dir, "SHA256SUMS")), "vid_gone") {
 		t.Fatal("listed a file that was never downloaded")
 	}
+	if _, err := os.Stat(filepath.Join(dir, "metadata", "vid_a.json")); err != nil {
+		t.Fatal(err)
+	}
 }
 
-// quietLog fails if two goroutines are inside Write at once.
-type quietLog struct {
+// overlapCheckingLog fails the test if two goroutines are inside Write at once.
+type overlapCheckingLog struct {
 	in   atomic.Int32
 	t    *testing.T
 	once sync.Once
 }
 
-func (q *quietLog) Write(p []byte) (int, error) {
+func (q *overlapCheckingLog) Write(p []byte) (int, error) {
 	if q.in.Add(1) > 1 {
 		q.once.Do(func() { q.t.Error("Log written by two goroutines at once") })
 	}
@@ -262,14 +232,14 @@ func (q *quietLog) Write(p []byte) (int, error) {
 
 func TestRunNeverWritesTheLogFromTwoGoroutinesAtOnce(t *testing.T) {
 	f := newFakeLakeview(t)
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		id := fmt.Sprintf("vid_%d", i)
 		f.addObject(id, id+"/source.mp4", "x")
 	}
 	f.goneVideos = map[string]bool{"vid_0": true, "vid_2": true, "vid_4": true, "vid_6": true}
 	o := options(f, t.TempDir())
 	o.Parallel = 4
-	o.Log = &quietLog{t: t}
+	o.Log = &overlapCheckingLog{t: t}
 
 	if _, err := Run(context.Background(), o); err != nil {
 		t.Fatal(err)

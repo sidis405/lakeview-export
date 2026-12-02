@@ -29,7 +29,8 @@ const (
 var md5ETag = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 // urlSource hands out the manifest's signed URLs and re-reads the export when they expire.
-// The generation stops several downloads that hit the same expiry from each re-reading it.
+// gen counts the re-reads. When several downloads hit the same expiry, only the first one
+// re-reads the export; the others see gen has moved on and use the fresh URLs.
 type urlSource struct {
 	client *lakeview.Client
 	id     string
@@ -122,7 +123,7 @@ func downloadObject(ctx context.Context, o Options, urls *urlSource, sums *sumsF
 			}
 		case isTransient(err) && retries < maxRetriesPerObject && ctx.Err() == nil:
 			retries++
-			if err := sleepWith(ctx, o.Sleep, time.Duration(retries)*2*time.Second); err != nil {
+			if err := o.Sleep(ctx, time.Duration(retries)*2*time.Second); err != nil {
 				return false, err
 			}
 		default:
