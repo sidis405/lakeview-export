@@ -54,9 +54,19 @@ Building on Laravel? The Lakeview PHP SDK has its own export downloader.
 
 ## Development
 
+Nothing runs on GitHub: every check and every release step runs on your machine.
+
 ```sh
-lefthook install   # once: the pre-push hook runs gofmt, go vet and go test
+lefthook install   # once per clone
 go test ./...
 ```
 
-`scripts/build-release.sh <version>` builds the release archives. Pushing a `v*` tag publishes them as a GitHub release.
+**Gate.** `git push` runs the pre-push hook: gofmt, `go vet` and `go test -race`. If they pass and the push lands, the hook posts the `signoff/tests` and `signoff/lint` statuses that main requires before a merge. The working tree must match HEAD, or the push is refused. The verdict is in `signoff-after-push.log` inside the repo's git dir.
+
+**Release.** From a clean checkout of main, with `gh` logged in:
+
+```sh
+scripts/release.sh 0.2.0
+```
+
+It runs the checks, builds the macOS, Linux and Windows archives with `SHA256SUMS` (`scripts/build-release.sh <version>` does that step alone, into `dist/`) and creates the GitHub release `v0.2.0` with `gh release create`, which also creates the tag. A version with a suffix such as `0.2.0-rc1` is published as a pre-release.

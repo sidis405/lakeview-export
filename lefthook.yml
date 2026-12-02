@@ -1,10 +1,33 @@
-# The local gate: a push that fails vet or the tests never reaches GitHub.
+# Every check runs here, not on GitHub. A push that fails one never reaches
+# GitHub, and a push that passes them all is signed off as signoff/tests and
+# signoff/lint, which main requires before a merge.
+#
+# lefthook skips a pre-push command that has no `files:` when the push lists no
+# changed files, for example a push of a tag or one that only deletes files.
+# The checks must run on such a push too, so each sets `files:` to a file that
+# always exists (go.mod), and its `run` uses {files}, because lefthook reads
+# `files:` only for a command that does.
 pre-push:
-  parallel: false
+  piped: true
   commands:
     gofmt:
-      run: test -z "$(gofmt -l .)" || { gofmt -l .; echo "run gofmt -w ."; exit 1; }
+      priority: 1
+      files: git ls-files go.mod
+      run: test -n "{files}" && { test -z "$(gofmt -l .)" || { gofmt -l .; echo "run gofmt -w ."; exit 1; }; }
     vet:
-      run: go vet ./...
+      priority: 2
+      files: git ls-files go.mod
+      run: test -n "{files}" && go vet ./...
     test:
-      run: go test -race ./...
+      priority: 3
+      files: git ls-files go.mod
+      run: test -n "{files}" && go test -race ./...
+    # Runs only after the checks passed (piped). It reads the pushed refs on
+    # stdin, fails the push on a dirty tree, refuses any pushed SHA other than
+    # the tested HEAD, and detaches a poller that posts the statuses once HEAD
+    # lands on the remote. See scripts/signoff-after-push.sh.
+    signoff:
+      priority: 4
+      use_stdin: true
+      files: git ls-files go.mod
+      run: test -n "{files}" && bash scripts/signoff-after-push.sh
