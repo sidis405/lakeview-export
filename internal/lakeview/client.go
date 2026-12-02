@@ -18,7 +18,8 @@ import (
 	"time"
 )
 
-// DefaultBaseURL is production. The API paths below it start with /v1.
+// DefaultBaseURL is the production API address. Request paths, which start with /v1, are
+// appended to it.
 const DefaultBaseURL = "https://withlakeview.com/api"
 
 // The exports rate limit is per token and per minute, so a few waits are enough to get through
@@ -98,7 +99,7 @@ func New(baseURL, token string) *Client {
 		token:     token,
 		http:      &http.Client{Timeout: 60 * time.Second},
 		UserAgent: "lakeview-export",
-		Sleep:     sleep,
+		Sleep:     Sleep,
 	}
 }
 
@@ -156,7 +157,7 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, idemp
 			if ctx.Err() != nil || waits >= maxWaits {
 				return nil, err
 			}
-			if err := c.Sleep(ctx, time.Duration(waits+1)*2*time.Second); err != nil {
+			if err := c.Sleep(ctx, backoff(waits)); err != nil {
 				return nil, err
 			}
 			continue
@@ -174,7 +175,7 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, idemp
 			continue
 		}
 		if resp.StatusCode >= 500 && waits < maxWaits {
-			if err := c.Sleep(ctx, time.Duration(waits+1)*2*time.Second); err != nil {
+			if err := c.Sleep(ctx, backoff(waits)); err != nil {
 				return nil, err
 			}
 			continue
@@ -246,7 +247,13 @@ func retryAfter(header string) time.Duration {
 	return 10 * time.Second
 }
 
-func sleep(ctx context.Context, d time.Duration) error {
+// backoff is the wait before the next try after a dropped connection or a 5xx.
+func backoff(waits int) time.Duration {
+	return time.Duration(waits+1) * 2 * time.Second
+}
+
+// Sleep waits for d, or returns ctx.Err() as soon as ctx is done.
+func Sleep(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {

@@ -31,6 +31,25 @@ func sha(content string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func saveState(t *testing.T, dir, state string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, stateFile), []byte(state), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// savePart leaves files/<key>.part as a stopped download would.
+func savePart(t *testing.T, dir, key, content string) {
+	t.Helper()
+	path := filepath.Join(dir, "files", filepath.FromSlash(key)+".part")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func readFile(t *testing.T, path string) string {
 	t.Helper()
 	b, err := os.ReadFile(path)
@@ -93,15 +112,8 @@ func TestRunResumesAPartialFileOfTheSameExport(t *testing.T) {
 	f := newFakeLakeview(t)
 	f.addObject("vid_a", "vid_a/source.mp4", "0123456789abcdef")
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, stateFile), []byte(`{"export_id":"exp_1","tiers":["assets"]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(dir, "files", "vid_a"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "files", "vid_a", "source.mp4.part"), []byte("0123456789"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	saveState(t, dir, `{"export_id":"exp_1","tiers":["assets"]}`)
+	savePart(t, dir, "vid_a/source.mp4", "0123456789")
 
 	if _, err := Run(context.Background(), options(f, dir)); err != nil {
 		t.Fatal(err)
@@ -211,9 +223,7 @@ func TestRunStartsANewExportWhenTheSavedOneIsGone(t *testing.T) {
 	f := newFakeLakeview(t)
 	f.addObject("vid_a", "vid_a/source.mp4", "original")
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, stateFile), []byte(`{"export_id":"exp_gone","tiers":["assets"]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	saveState(t, dir, `{"export_id":"exp_gone","tiers":["assets"]}`)
 
 	if _, err := Run(context.Background(), options(f, dir)); err != nil {
 		t.Fatal(err)

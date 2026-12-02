@@ -97,7 +97,7 @@ func waitUntilBuilt(ctx context.Context, o Options, exp lakeview.Export) (lakevi
 			wait = defaultPollAfter
 		}
 		fmt.Fprintf(o.Log, "export %s is %s\n", exp.ID, exp.Status)
-		if err := sleepWith(ctx, o.Sleep, wait); err != nil {
+		if err := o.Sleep(ctx, wait); err != nil {
 			return exp, err
 		}
 		var err error

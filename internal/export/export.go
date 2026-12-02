@@ -12,7 +12,6 @@ package export
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -38,19 +37,27 @@ type Options struct {
 	Tiers    []string
 	Parallel int
 	// New ignores a saved export and starts another, for a library that changed since.
-	New   bool
-	Log   io.Writer
+	New bool
+	Log io.Writer
+	// Sleep waits between polls and between retries. Nil means lakeview.Sleep.
 	Sleep func(context.Context, time.Duration) error
 }
 
+// Summary counts the files a run downloaded and the ones an earlier run had already finished.
 type Summary struct{ Downloaded, Skipped int }
 
+// Run starts or resumes an export into o.Dir, waits until Lakeview has built it, and downloads
+// every file it lists plus each Video's details. It returns at the first error; running it
+// again goes on from there.
 func Run(ctx context.Context, o Options) (Summary, error) {
 	if o.Parallel < 1 {
 		o.Parallel = 1
 	}
 	if o.Log == nil {
 		o.Log = io.Discard
+	}
+	if o.Sleep == nil {
+		o.Sleep = lakeview.Sleep
 	}
 	o.Log = &lockedWriter{w: o.Log} // the download workers all write to it
 	if err := os.MkdirAll(o.Dir, 0o755); err != nil {
@@ -221,25 +228,6 @@ func localPath(dir, sub, name string) (string, error) {
 	}
 	return filepath.Join(dir, sub, rel), nil
 }
-
-func sleepWith(ctx context.Context, sleep func(context.Context, time.Duration) error, d time.Duration) error {
-	if sleep != nil {
-		return sleep(ctx, d)
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
-}
-
-var (
-	errExpired = errors.New("the download URL expired")
-	errGone    = errors.New("storage no longer holds the file")
-)
 
 // lockedWriter lets the parallel download workers share one Log that need not be safe itself.
 type lockedWriter struct {

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,7 +18,6 @@ import (
 // fakeLakeview serves the three API routes the tool calls and a storage host that answers
 // presigned URLs the way R2 does: Range requests, an MD5 ETag, and 403 once a URL is stale.
 type fakeLakeview struct {
-	t      *testing.T
 	server *httptest.Server
 
 	mu         sync.Mutex
@@ -49,7 +49,6 @@ type fakeLakeview struct {
 
 func newFakeLakeview(t *testing.T) *fakeLakeview {
 	f := &fakeLakeview{
-		t:         t,
 		files:     map[string][]byte{},
 		statuses:  []string{"succeeded"},
 		known:     map[string]bool{"exp_1": true},
@@ -63,12 +62,9 @@ func newFakeLakeview(t *testing.T) *fakeLakeview {
 func (f *fakeLakeview) addObject(videoID, key, content string) {
 	f.files[key] = []byte(content)
 	f.keys = append(f.keys, key)
-	for _, v := range f.videos {
-		if v == videoID {
-			return
-		}
+	if !slices.Contains(f.videos, videoID) {
+		f.videos = append(f.videos, videoID)
 	}
-	f.videos = append(f.videos, videoID)
 }
 
 func (f *fakeLakeview) apiURL() string { return f.server.URL + "/api" }
