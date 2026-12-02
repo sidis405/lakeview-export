@@ -52,6 +52,7 @@ func Run(ctx context.Context, o Options) (Summary, error) {
 	if o.Log == nil {
 		o.Log = io.Discard
 	}
+	o.Log = &lockedWriter{w: o.Log} // the download workers all write to it
 	if err := os.MkdirAll(o.Dir, 0o755); err != nil {
 		return Summary{}, err
 	}
@@ -111,7 +112,6 @@ func downloadAll(ctx context.Context, o Options, exp lakeview.Export, sums *sums
 	var downloaded, skipped, finished atomic.Int64
 	var firstErr error
 	var errOnce sync.Once
-	var logMu sync.Mutex // o.Log need not be safe for concurrent writes
 	var wg sync.WaitGroup
 
 	for range o.Parallel {
@@ -129,9 +129,7 @@ func downloadAll(ctx context.Context, o Options, exp lakeview.Export, sums *sums
 				} else {
 					skipped.Add(1)
 				}
-				logMu.Lock()
 				fmt.Fprintf(o.Log, "[%d/%d] %s\n", finished.Add(1), len(objects), obj.Key)
-				logMu.Unlock()
 			}
 		}()
 	}
@@ -242,3 +240,15 @@ var (
 	errExpired = errors.New("the download URL expired")
 	errGone    = errors.New("storage no longer holds the file")
 )
+
+// lockedWriter lets the parallel download workers share one Log that need not be safe itself.
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}

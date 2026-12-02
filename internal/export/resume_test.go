@@ -2,9 +2,12 @@ package export
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -238,5 +241,37 @@ func TestRunSkipsTheFilesOfAVideoDeletedMeanwhile(t *testing.T) {
 	}
 	if strings.Contains(readFile(t, filepath.Join(dir, "SHA256SUMS")), "vid_gone") {
 		t.Fatal("listed a file that was never downloaded")
+	}
+}
+
+// quietLog fails if two goroutines are inside Write at once.
+type quietLog struct {
+	in   atomic.Int32
+	t    *testing.T
+	once sync.Once
+}
+
+func (q *quietLog) Write(p []byte) (int, error) {
+	if q.in.Add(1) > 1 {
+		q.once.Do(func() { q.t.Error("Log written by two goroutines at once") })
+	}
+	time.Sleep(time.Millisecond)
+	q.in.Add(-1)
+	return len(p), nil
+}
+
+func TestRunNeverWritesTheLogFromTwoGoroutinesAtOnce(t *testing.T) {
+	f := newFakeLakeview(t)
+	for i := 0; i < 8; i++ {
+		id := fmt.Sprintf("vid_%d", i)
+		f.addObject(id, id+"/source.mp4", "x")
+	}
+	f.goneVideos = map[string]bool{"vid_0": true, "vid_2": true, "vid_4": true, "vid_6": true}
+	o := options(f, t.TempDir())
+	o.Parallel = 4
+	o.Log = &quietLog{t: t}
+
+	if _, err := Run(context.Background(), o); err != nil {
+		t.Fatal(err)
 	}
 }
