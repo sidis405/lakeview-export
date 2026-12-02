@@ -21,9 +21,15 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 1 && args[0] == "version" {
-		fmt.Fprintf(stdout, "lakeview-export %s\n", version)
-		return 0
+	if len(args) == 1 {
+		switch args[0] {
+		case "version":
+			fmt.Fprintf(stdout, "lakeview-export %s\n", version)
+			return 0
+		case "help", "-h", "--help":
+			fmt.Fprint(stdout, usage)
+			return 0
+		}
 	}
 	fmt.Fprint(stderr, usage)
 	return 2
