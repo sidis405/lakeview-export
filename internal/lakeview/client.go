@@ -31,7 +31,8 @@ type Client struct {
 	token     string
 	http      *http.Client
 	UserAgent string
-	// Sleep waits out a 429. Tests replace it so they don't sleep.
+	// Sleep waits between retries: after a 429, a 5xx or a dropped connection.
+	// Tests replace it so they don't sleep.
 	Sleep func(context.Context, time.Duration) error
 }
 
