@@ -29,6 +29,19 @@ func openSums(dir string) (*sumsFile, error) {
 	for _, l := range lines {
 		s.seen[l.path] = true
 	}
+	if os.IsNotExist(err) {
+		// An empty library downloads no file, but the folder must still verify as an export.
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, err
+		}
+		f, err := os.OpenFile(s.path, os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			return nil, err
+		}
+		if err := f.Close(); err != nil {
+			return nil, err
+		}
+	}
 	return s, nil
 }
 
