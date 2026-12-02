@@ -1,0 +1,10 @@
+# The local gate: a push that fails vet or the tests never reaches GitHub.
+pre-push:
+  parallel: false
+  commands:
+    gofmt:
+      run: test -z "$(gofmt -l .)" || { gofmt -l .; echo "run gofmt -w ."; exit 1; }
+    vet:
+      run: go vet ./...
+    test:
+      run: go test -race ./...
