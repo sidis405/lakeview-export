@@ -64,3 +64,14 @@ func TestVerifyFailsOnAChangedFile(t *testing.T) {
 		t.Fatalf("code=%d stdout=%q stderr=%q", code, out.String(), errOut.String())
 	}
 }
+
+func TestDownloadRefusesAFolderWithoutTo(t *testing.T) {
+	t.Setenv("LAKEVIEW_TOKEN", "tok")
+	var out, errOut bytes.Buffer
+
+	code := run([]string{"download", t.TempDir()}, &out, &errOut)
+
+	if code != 2 || !strings.Contains(errOut.String(), "--to") {
+		t.Fatalf("code=%d stderr=%q", code, errOut.String())
+	}
+}

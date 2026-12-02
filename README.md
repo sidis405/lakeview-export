@@ -24,7 +24,7 @@ The tool asks Lakeview for an export of the whole library, waits while Lakeview 
 | `--to <folder>` | Where to put the export. Default `lakeview-export`. |
 | `--renditions` | Also download the encoded Renditions. They are large and Lakeview can rebuild them from the original. |
 | `--parallel <n>` | Files downloaded at once. Default 4. |
-| `--new` | Start a new export instead of resuming the saved one, for a library that changed since. |
+| `--new` | Start a new export instead of resuming the saved one, for a library that changed since. Video details are read again; files already downloaded are kept. |
 
 `LAKEVIEW_URL` points the tool at another Lakeview address; the default is `https://withlakeview.com/api`.
 

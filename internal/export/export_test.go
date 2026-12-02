@@ -93,7 +93,7 @@ func TestRunResumesAPartialFileOfTheSameExport(t *testing.T) {
 	f := newFakeLakeview(t)
 	f.addObject("vid_a", "vid_a/source.mp4", "0123456789abcdef")
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, stateFile), []byte(`{"export_id":"exp_1"}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, stateFile), []byte(`{"export_id":"exp_1","tiers":["assets"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "files", "vid_a"), 0o755); err != nil {
@@ -211,7 +211,7 @@ func TestRunStartsANewExportWhenTheSavedOneIsGone(t *testing.T) {
 	f := newFakeLakeview(t)
 	f.addObject("vid_a", "vid_a/source.mp4", "original")
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, stateFile), []byte(`{"export_id":"exp_gone"}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, stateFile), []byte(`{"export_id":"exp_gone","tiers":["assets"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -222,8 +222,8 @@ func TestRunStartsANewExportWhenTheSavedOneIsGone(t *testing.T) {
 	if f.creates != 1 {
 		t.Fatalf("creates = %d", f.creates)
 	}
-	var state map[string]string
-	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(dir, stateFile))), &state); err != nil || state["export_id"] != "exp_1" {
+	var state savedState
+	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(dir, stateFile))), &state); err != nil || state.ExportID != "exp_1" {
 		t.Fatalf("state = %v (%v)", state, err)
 	}
 }

@@ -29,6 +29,10 @@ type fakeLakeview struct {
 	generation int // bumped on every manifest read; a URL of an older generation gets 403
 	expireOnce bool
 	badETag    string
+	known      map[string]bool // export ids GET answers; a create adds one
+	failedIDs  map[string]bool // exports that answer failed whatever statuses says
+	titleTail  string          // appended to every Video title, to show a library that changed
+	stallOnce  bool            // the first storage GET sends half the file, then goes quiet
 
 	creates      int
 	createBodies []string
@@ -41,9 +45,11 @@ type fakeLakeview struct {
 
 func newFakeLakeview(t *testing.T) *fakeLakeview {
 	f := &fakeLakeview{
-		t:        t,
-		files:    map[string][]byte{},
-		statuses: []string{"succeeded"},
+		t:         t,
+		files:     map[string][]byte{},
+		statuses:  []string{"succeeded"},
+		known:     map[string]bool{"exp_1": true},
+		failedIDs: map[string]bool{},
 	}
 	f.server = httptest.NewServer(http.HandlerFunc(f.handle))
 	t.Cleanup(f.server.Close)
@@ -81,21 +87,26 @@ func (f *fakeLakeview) handle(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		f.createBodies = append(f.createBodies, string(body))
 		f.idemKeys = append(f.idemKeys, r.Header.Get("Idempotency-Key"))
+		id := fmt.Sprintf("exp_%d", f.creates)
+		f.known[id] = true
 		w.WriteHeader(http.StatusAccepted)
-		f.writeExport(w, "exp_1", "queued")
+		f.writeExport(w, id, "queued")
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/exports/"):
 		id := strings.TrimPrefix(r.URL.Path, "/api/v1/exports/")
-		if id != "exp_1" {
+		if !f.known[id] {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"errors":[{"status":"404","title":"Not Found","detail":"No such export."}]}`))
 			return
 		}
 		status := f.statuses[min(f.polls, len(f.statuses)-1)]
 		f.polls++
+		if f.failedIDs[id] {
+			status = "failed"
+		}
 		f.writeExport(w, id, status)
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/videos/"):
 		id := strings.TrimPrefix(r.URL.Path, "/api/v1/videos/")
-		_, _ = fmt.Fprintf(w, `{"data":{"type":"videos","id":%q,"attributes":{"title":"Title %s"}}}`, id, id)
+		_, _ = fmt.Fprintf(w, `{"data":{"type":"videos","id":%q,"attributes":{"title":"Title %s%s"}}}`, id, id, f.titleTail)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -159,6 +170,16 @@ func (f *fakeLakeview) serveStorage(w http.ResponseWriter, r *http.Request) {
 
 	rangeHeader := r.Header.Get("Range")
 	f.ranges = append(f.ranges, rangeHeader)
+	if f.stallOnce {
+		f.stallOnce = false
+		w.Header().Set("Content-Length", strconv.Itoa(len(content)))
+		_, _ = w.Write(content[:len(content)/2])
+		w.(http.Flusher).Flush()
+		f.mu.Unlock()
+		<-r.Context().Done()
+		f.mu.Lock()
+		return
+	}
 	if rangeHeader == "" {
 		w.Header().Set("Content-Length", strconv.Itoa(len(content)))
 		_, _ = w.Write(content)

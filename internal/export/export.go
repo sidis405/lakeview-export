@@ -6,7 +6,7 @@
 //	metadata/<id>.json    each Video as GET /v1/videos/{id} returns it
 //	export.json           the export's manifest without its signed URLs: which file is which
 //	SHA256SUMS            one line per finished file, in the format `sha256sum -c` reads
-//	.lakeview-export.json the export id, so running again resumes the same export
+//	.lakeview-export.json the export id and tiers, so running again resumes the same export
 package export
 
 import (
@@ -89,79 +89,11 @@ func Run(ctx context.Context, o Options) (Summary, error) {
 	if err != nil {
 		return summary, err
 	}
-	if err := writeMetadata(ctx, o, m.Videos); err != nil {
+	if err := writeMetadata(ctx, o, m.Videos, o.New); err != nil {
 		return summary, err
 	}
 	fmt.Fprintf(o.Log, "done: %d downloaded, %d already there, %d videos\n", summary.Downloaded, summary.Skipped, len(m.Videos))
 	return summary, nil
-}
-
-func startOrResume(ctx context.Context, o Options) (lakeview.Export, error) {
-	if !o.New {
-		if id := savedExportID(o.Dir); id != "" {
-			exp, err := o.Client.GetExport(ctx, id)
-			if err == nil {
-				fmt.Fprintf(o.Log, "resuming export %s\n", id)
-				return exp, nil
-			}
-			if !lakeview.IsStatus(err, 404) {
-				return lakeview.Export{}, err
-			}
-			fmt.Fprintf(o.Log, "export %s is gone; starting a new one\n", id)
-		}
-	}
-	exp, err := o.Client.CreateExport(ctx, o.Tiers)
-	if err != nil {
-		return lakeview.Export{}, fmt.Errorf("starting the export: %w", err)
-	}
-	fmt.Fprintf(o.Log, "started export %s\n", exp.ID)
-	state, _ := json.Marshal(map[string]string{"export_id": exp.ID})
-	return exp, os.WriteFile(filepath.Join(o.Dir, stateFile), state, 0o600)
-}
-
-func savedExportID(dir string) string {
-	raw, err := os.ReadFile(filepath.Join(dir, stateFile))
-	if err != nil {
-		return ""
-	}
-	var state struct {
-		ExportID string `json:"export_id"`
-	}
-	_ = json.Unmarshal(raw, &state)
-	return state.ExportID
-}
-
-func waitUntilBuilt(ctx context.Context, o Options, exp lakeview.Export) (lakeview.Export, error) {
-	for {
-		switch exp.Status {
-		case "succeeded":
-			return exp, nil
-		case "failed", "cancelled":
-			return exp, exportFailed(exp)
-		}
-		wait := exp.PollAfter
-		if wait <= 0 {
-			wait = defaultPollAfter
-		}
-		fmt.Fprintf(o.Log, "export %s is %s\n", exp.ID, exp.Status)
-		if err := sleepWith(ctx, o.Sleep, wait); err != nil {
-			return exp, err
-		}
-		var err error
-		if exp, err = o.Client.GetExport(ctx, exp.ID); err != nil {
-			return exp, err
-		}
-	}
-}
-
-func exportFailed(exp lakeview.Export) error {
-	switch exp.FailReason {
-	case "too_many_objects":
-		return fmt.Errorf("export %s failed: too_many_objects, the library holds more files than one export may list; leave out --renditions", exp.ID)
-	case "":
-		return fmt.Errorf("export %s %s; run again with --new to start another", exp.ID, exp.Status)
-	}
-	return fmt.Errorf("export %s failed: %s", exp.ID, exp.FailReason)
 }
 
 // downloadAll runs o.Parallel downloads at once and stops them all at the first error.
@@ -199,10 +131,12 @@ func downloadAll(ctx context.Context, o Options, exp lakeview.Export, sums *sums
 			}
 		}()
 	}
+send:
 	for _, obj := range objects {
 		select {
 		case jobs <- obj:
 		case <-ctx.Done():
+			break send
 		}
 	}
 	close(jobs)
@@ -231,10 +165,12 @@ func writeManifest(dir string, m *lakeview.Manifest) error {
 	return os.WriteFile(filepath.Join(dir, "export.json"), append(raw, '\n'), 0o644)
 }
 
-func writeMetadata(ctx context.Context, o Options, videos []lakeview.Video) error {
+// writeMetadata skips a Video whose file is there from an earlier run, unless refresh is set:
+// a new export is for a library that changed, titles and descriptions included.
+func writeMetadata(ctx context.Context, o Options, videos []lakeview.Video, refresh bool) error {
 	for _, v := range videos {
 		path, _ := localPath(o.Dir, "metadata", v.ID+".json")
-		if _, err := os.Stat(path); err == nil {
+		if _, err := os.Stat(path); err == nil && !refresh {
 			continue
 		}
 		raw, err := o.Client.GetVideo(ctx, v.ID)

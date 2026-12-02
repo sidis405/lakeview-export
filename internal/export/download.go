@@ -28,6 +28,10 @@ const (
 	maxRetriesPerObject = 3
 )
 
+// A download that receives nothing for this long is dropped and retried from where it stopped,
+// for a connection left half-open after the laptop slept or changed network.
+var idleTimeout = time.Minute
+
 // No overall timeout: one original can take hours. The context cancels it.
 var storage = &http.Client{}
 
@@ -158,7 +162,19 @@ func fetchInto(ctx context.Context, signed, part string) (string, error) {
 		offset = info.Size()
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, signed, nil)
+	// The timer cancels the request when nothing arrives for idleTimeout; every read resets it.
+	reqCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	idle := time.AfterFunc(idleTimeout, cancel)
+	defer idle.Stop()
+	quiet := func(err error) error {
+		if ctx.Err() == nil && reqCtx.Err() != nil {
+			return transientError{fmt.Errorf("storage sent nothing for %s", idleTimeout)}
+		}
+		return transientError{withoutURL(err)}
+	}
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, signed, nil)
 	if err != nil {
 		return "", errors.New("the export holds a URL that can't be read")
 	}
@@ -167,7 +183,7 @@ func fetchInto(ctx context.Context, signed, part string) (string, error) {
 	}
 	resp, err := storage.Do(req)
 	if err != nil {
-		return "", transientError{withoutURL(err)}
+		return "", quiet(err)
 	}
 	defer resp.Body.Close()
 	etag := strings.Trim(resp.Header.Get("ETag"), `"`)
@@ -180,8 +196,15 @@ func fetchInto(ctx context.Context, signed, part string) (string, error) {
 	case resp.StatusCode == http.StatusPartialContent:
 		flags |= os.O_APPEND
 	case resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && offset > 0:
-		// An earlier run wrote the whole file but stopped before renaming it.
-		return etag, nil
+		// An earlier run wrote the whole file but stopped before renaming it. A part file of
+		// another size is left from something else and is downloaded again.
+		if rangeTotal(resp.Header.Get("Content-Range")) == offset {
+			return etag, nil
+		}
+		if err := os.Remove(part); err != nil {
+			return "", err
+		}
+		return "", transientError{errors.New("the partial file did not match the object; starting it again")}
 	case resp.StatusCode == http.StatusForbidden:
 		return "", errExpired
 	case resp.StatusCode >= 500:
@@ -194,18 +217,25 @@ func fetchInto(ctx context.Context, signed, part string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	written, copyErr := io.Copy(f, resp.Body)
+	written, copyErr := io.Copy(f, readerFunc(func(p []byte) (int, error) {
+		idle.Reset(idleTimeout)
+		return resp.Body.Read(p)
+	}))
 	if err := f.Close(); err != nil && copyErr == nil {
 		copyErr = err
 	}
 	if copyErr != nil {
-		return "", transientError{withoutURL(copyErr)}
+		return "", quiet(copyErr)
 	}
 	if total := rangeTotal(resp.Header.Get("Content-Range")); total >= 0 && offset+written != total {
 		return "", transientError{fmt.Errorf("got %d of %d bytes", offset+written, total)}
 	}
 	return etag, nil
 }
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
 
 // rangeTotal reads the total size from "bytes 10-99/100", or -1.
 func rangeTotal(header string) int64 {

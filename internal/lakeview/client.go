@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -121,7 +122,7 @@ func (c *Client) CreateExport(ctx context.Context, tiers []string) (Export, erro
 
 // GetExport polls an export. Each call signs the manifest's URLs again.
 func (c *Client) GetExport(ctx context.Context, id string) (Export, error) {
-	raw, err := c.do(ctx, http.MethodGet, "/v1/exports/"+id, nil, "")
+	raw, err := c.do(ctx, http.MethodGet, "/v1/exports/"+url.PathEscape(id), nil, "")
 	if err != nil {
 		return Export{}, err
 	}
@@ -130,7 +131,7 @@ func (c *Client) GetExport(ctx context.Context, id string) (Export, error) {
 
 // GetVideo returns the Video's API document as it came, so nothing the API adds later is lost.
 func (c *Client) GetVideo(ctx context.Context, id string) (json.RawMessage, error) {
-	return c.do(ctx, http.MethodGet, "/v1/videos/"+id, nil, "")
+	return c.do(ctx, http.MethodGet, "/v1/videos/"+url.PathEscape(id), nil, "")
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body []byte, idempotencyKey string) ([]byte, error) {

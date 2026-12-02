@@ -69,6 +69,10 @@ func download(args []string, stderr io.Writer) int {
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
+	if flags.NArg() > 0 {
+		fmt.Fprintf(stderr, "lakeview-export: download takes no folder name; use --to %s\n", flags.Arg(0))
+		return 2
+	}
 
 	// The token is read from the environment only: a flag would show it in the process list
 	// and the shell history.
