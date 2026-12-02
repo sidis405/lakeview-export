@@ -165,7 +165,7 @@ func (f *fakeLakeview) serveStorage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	content, ok := f.files[key]
-	if !ok {
+	if !ok || f.goneVideos[strings.SplitN(key, "/", 2)[0]] {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
@@ -205,7 +205,6 @@ func (f *fakeLakeview) serveStorage(w http.ResponseWriter, r *http.Request) {
 		panic(http.ErrAbortHandler)
 	}
 	if f.ignoreRangeStart && rangeHeader != "" {
-		f.ignoreRangeStart = false
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(content)-1, len(content)))
 		w.WriteHeader(http.StatusPartialContent)
 		_, _ = w.Write(content)

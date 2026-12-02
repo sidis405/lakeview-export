@@ -223,3 +223,20 @@ func TestRunRestartsAFileWhenStorageSendsTheWrongRange(t *testing.T) {
 		t.Fatalf("file = %q", got)
 	}
 }
+
+func TestRunSkipsTheFilesOfAVideoDeletedMeanwhile(t *testing.T) {
+	f := newFakeLakeview(t)
+	f.addObject("vid_a", "vid_a/source.mp4", "a")
+	f.addObject("vid_gone", "vid_gone/source.mp4", "b")
+	f.goneVideos = map[string]bool{"vid_gone": true}
+	dir := t.TempDir()
+
+	summary, err := Run(context.Background(), options(f, dir))
+
+	if err != nil || summary.Downloaded != 1 {
+		t.Fatalf("summary = %+v, err = %v", summary, err)
+	}
+	if strings.Contains(readFile(t, filepath.Join(dir, "SHA256SUMS")), "vid_gone") {
+		t.Fatal("listed a file that was never downloaded")
+	}
+}

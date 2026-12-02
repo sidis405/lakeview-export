@@ -8,13 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -27,13 +23,6 @@ const (
 	// Network drops and storage 5xx: retried from where the file stopped.
 	maxRetriesPerObject = 3
 )
-
-// A download that receives nothing for this long is dropped and retried from where it stopped,
-// for a connection left half-open after the laptop slept or changed network.
-var idleTimeout = time.Minute
-
-// No overall timeout: one original can take hours. The context cancels it.
-var storage = &http.Client{}
 
 // A single-part upload's ETag is the MD5 of the file. A multipart one has a "-<parts>" suffix
 // and is no checksum, so it is not compared.
@@ -115,6 +104,11 @@ func downloadObject(ctx context.Context, o Options, urls *urlSource, sums *sumsF
 		if err == nil {
 			break
 		}
+		if errors.Is(err, errGone) {
+			// The Video was deleted after the export was built; the next export won't list it.
+			fmt.Fprintf(o.Log, "%s was deleted since the export was built; skipped\n", obj.Key)
+			return false, nil
+		}
 		// The caps are for a file that makes no progress. A long download that keeps moving may
 		// drop and outlive its URL many times.
 		if fileSize(part) > before {
@@ -166,109 +160,6 @@ func (e transientError) Unwrap() error { return e.err }
 func isTransient(err error) bool {
 	var t transientError
 	return errors.As(err, &t)
-}
-
-// fetchInto downloads signed into part, going on from part's current size. It returns the
-// object's ETag, without quotes.
-func fetchInto(ctx context.Context, signed, part string) (string, error) {
-	offset := fileSize(part)
-
-	// The timer cancels the request when nothing arrives for idleTimeout; every read resets it.
-	reqCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	idle := time.AfterFunc(idleTimeout, cancel)
-	defer idle.Stop()
-	quiet := func(err error) error {
-		if ctx.Err() == nil && reqCtx.Err() != nil {
-			return transientError{fmt.Errorf("storage sent nothing for %s", idleTimeout)}
-		}
-		return transientError{withoutURL(err)}
-	}
-
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, signed, nil)
-	if err != nil {
-		return "", errors.New("the export holds a URL that can't be read")
-	}
-	if offset > 0 {
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
-	}
-	resp, err := storage.Do(req)
-	if err != nil {
-		return "", quiet(err)
-	}
-	defer resp.Body.Close()
-	etag := strings.Trim(resp.Header.Get("ETag"), `"`)
-
-	flags := os.O_CREATE | os.O_WRONLY
-	switch {
-	case resp.StatusCode == http.StatusOK:
-		flags |= os.O_TRUNC
-		offset = 0
-	case resp.StatusCode == http.StatusPartialContent:
-		flags |= os.O_APPEND
-	case resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && offset > 0:
-		// An earlier run wrote the whole file but stopped before renaming it. A part file of
-		// another size is left from something else and is downloaded again.
-		if rangeTotal(resp.Header.Get("Content-Range")) == offset {
-			return etag, nil
-		}
-		if err := os.Remove(part); err != nil {
-			return "", err
-		}
-		return "", transientError{errors.New("the partial file did not match the object; starting it again")}
-	case resp.StatusCode == http.StatusForbidden:
-		return "", errExpired
-	case resp.StatusCode >= 500:
-		return "", transientError{fmt.Errorf("storage answered %d", resp.StatusCode)}
-	default:
-		return "", fmt.Errorf("storage answered %d", resp.StatusCode)
-	}
-
-	f, err := os.OpenFile(part, flags, 0o644)
-	if err != nil {
-		return "", err
-	}
-	written, copyErr := io.Copy(f, readerFunc(func(p []byte) (int, error) {
-		idle.Reset(idleTimeout)
-		return resp.Body.Read(p)
-	}))
-	if err := f.Close(); err != nil && copyErr == nil {
-		copyErr = err
-	}
-	if copyErr != nil {
-		return "", quiet(copyErr)
-	}
-	if total := rangeTotal(resp.Header.Get("Content-Range")); total >= 0 && offset+written != total {
-		return "", transientError{fmt.Errorf("got %d of %d bytes", offset+written, total)}
-	}
-	return etag, nil
-}
-
-type readerFunc func([]byte) (int, error)
-
-func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
-
-// rangeTotal reads the total size from "bytes 10-99/100", or -1.
-func rangeTotal(header string) int64 {
-	_, total, ok := strings.Cut(header, "/")
-	if !ok {
-		return -1
-	}
-	n, err := strconv.ParseInt(total, 10, 64)
-	if err != nil {
-		return -1
-	}
-	return n
-}
-
-// withoutURL drops the request URL from a transport error: a signed URL in an error message
-// would hand out the file to anyone who reads the log.
-func withoutURL(err error) error {
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		return urlErr.Err
-	}
-	return err
 }
 
 func hashFile(path string) (sha, sum string, err error) {

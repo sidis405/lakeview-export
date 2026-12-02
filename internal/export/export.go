@@ -238,4 +238,7 @@ func sleepWith(ctx context.Context, sleep func(context.Context, time.Duration) e
 	}
 }
 
-var errExpired = errors.New("the download URL expired")
+var (
+	errExpired = errors.New("the download URL expired")
+	errGone    = errors.New("storage no longer holds the file")
+)
