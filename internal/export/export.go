@@ -43,8 +43,9 @@ type Options struct {
 	Sleep func(context.Context, time.Duration) error
 }
 
-// Summary counts the files a run downloaded and the ones an earlier run had already finished.
-type Summary struct{ Downloaded, Skipped int }
+// Summary counts the files a run downloaded, the ones an earlier run had already finished, and
+// the ones whose Video was deleted after the export was built.
+type Summary struct{ Downloaded, Skipped, Gone int }
 
 // Run starts or resumes an export into o.Dir, waits until Lakeview has built it, and downloads
 // every file it lists plus each Video's details. It returns at the first error; running it
@@ -104,7 +105,7 @@ func Run(ctx context.Context, o Options) (Summary, error) {
 	if err := writeState(o.Dir, state); err != nil {
 		return summary, err
 	}
-	fmt.Fprintf(o.Log, "done: %d downloaded, %d already there, %d videos\n", summary.Downloaded, summary.Skipped, len(m.Videos))
+	fmt.Fprintf(o.Log, "done: %d downloaded, %d already there, %d deleted since the export was built, %d videos\n", summary.Downloaded, summary.Skipped, summary.Gone, len(m.Videos))
 	return summary, nil
 }
 
@@ -116,7 +117,7 @@ func downloadAll(ctx context.Context, o Options, exp lakeview.Export, sums *sums
 	urls := newURLSource(o.Client, exp)
 	objects := exp.Manifest.Objects
 	jobs := make(chan lakeview.Object)
-	var downloaded, skipped, finished atomic.Int64
+	var downloaded, skipped, gone, finished atomic.Int64
 	var firstErr error
 	var errOnce sync.Once
 	var wg sync.WaitGroup
@@ -126,15 +127,18 @@ func downloadAll(ctx context.Context, o Options, exp lakeview.Export, sums *sums
 		go func() {
 			defer wg.Done()
 			for obj := range jobs {
-				got, err := downloadObject(ctx, o, urls, sums, obj)
+				outcome, err := downloadObject(ctx, o, urls, sums, obj)
 				if err != nil {
 					errOnce.Do(func() { firstErr = err; cancel() })
 					continue
 				}
-				if got {
+				switch outcome {
+				case outcomeDownloaded:
 					downloaded.Add(1)
-				} else {
+				case outcomeAlreadyThere:
 					skipped.Add(1)
+				case outcomeGone:
+					gone.Add(1)
 				}
 				fmt.Fprintf(o.Log, "[%d/%d] %s\n", finished.Add(1), len(objects), obj.Key)
 			}
@@ -151,7 +155,7 @@ send:
 	close(jobs)
 	wg.Wait()
 
-	summary := Summary{Downloaded: int(downloaded.Load()), Skipped: int(skipped.Load())}
+	summary := Summary{Downloaded: int(downloaded.Load()), Skipped: int(skipped.Load()), Gone: int(gone.Load())}
 	if firstErr == nil {
 		firstErr = ctx.Err()
 	}

@@ -77,20 +77,29 @@ func (s *urlSource) refresh(ctx context.Context, seen int) error {
 	return nil
 }
 
-// downloadObject reports false when the file was already downloaded by an earlier run.
-func downloadObject(ctx context.Context, o Options, urls *urlSource, sums *sumsFile, obj lakeview.Object) (bool, error) {
+type outcome int
+
+const (
+	outcomeDownloaded outcome = iota
+	outcomeAlreadyThere
+	// The Video was deleted after the export was built, so nothing is on disk for it.
+	outcomeGone
+)
+
+// downloadObject says whether it fetched the file, found an earlier run's copy, or found the Video deleted.
+func downloadObject(ctx context.Context, o Options, urls *urlSource, sums *sumsFile, obj lakeview.Object) (outcome, error) {
 	rel := "files/" + obj.Key
 	path, err := localPath(o.Dir, "files", obj.Key)
 	if err != nil {
-		return false, err
+		return outcomeDownloaded, err
 	}
 	if sums.has(rel) {
 		if _, err := os.Stat(path); err == nil {
-			return false, nil
+			return outcomeAlreadyThere, nil
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return false, err
+		return outcomeDownloaded, err
 	}
 
 	part := path + ".part"
@@ -98,7 +107,7 @@ func downloadObject(ctx context.Context, o Options, urls *urlSource, sums *sumsF
 	for refetches, retries := 0, 0; ; {
 		signed, gen := urls.get(obj.Key)
 		if signed == "" {
-			return false, fmt.Errorf("%s is no longer in the export", obj.Key)
+			return outcomeDownloaded, fmt.Errorf("%s is no longer in the export", obj.Key)
 		}
 		before := fileSize(part)
 		etag, err = fetchInto(ctx, signed, part)
@@ -108,7 +117,7 @@ func downloadObject(ctx context.Context, o Options, urls *urlSource, sums *sumsF
 		if errors.Is(err, errGone) {
 			// The Video was deleted after the export was built; the next export won't list it.
 			fmt.Fprintf(o.Log, "%s was deleted since the export was built; skipped\n", obj.Key)
-			return false, nil
+			return outcomeGone, nil
 		}
 		// The caps are for a file that makes no progress. A long download that keeps moving may
 		// drop and outlive its URL many times.
@@ -119,30 +128,30 @@ func downloadObject(ctx context.Context, o Options, urls *urlSource, sums *sumsF
 		case errors.Is(err, errExpired) && refetches < maxRefetchesPerObject:
 			refetches++
 			if err := urls.refresh(ctx, gen); err != nil {
-				return false, err
+				return outcomeDownloaded, err
 			}
 		case isTransient(err) && retries < maxRetriesPerObject && ctx.Err() == nil:
 			retries++
 			if err := o.Sleep(ctx, time.Duration(retries)*2*time.Second); err != nil {
-				return false, err
+				return outcomeDownloaded, err
 			}
 		default:
-			return false, fmt.Errorf("%s: %w", obj.Key, err)
+			return outcomeDownloaded, fmt.Errorf("%s: %w", obj.Key, err)
 		}
 	}
 
 	sha, sum, err := hashFile(part)
 	if err != nil {
-		return false, err
+		return outcomeDownloaded, err
 	}
 	if md5ETag.MatchString(etag) && etag != sum {
 		_ = os.Remove(part)
-		return false, fmt.Errorf("%s: checksum differs from the one storage holds; the file was removed, run again to fetch it anew", obj.Key)
+		return outcomeDownloaded, fmt.Errorf("%s: checksum differs from the one storage holds; the file was removed, run again to fetch it anew", obj.Key)
 	}
 	if err := os.Rename(part, path); err != nil {
-		return false, err
+		return outcomeDownloaded, err
 	}
-	return true, sums.add(rel, sha)
+	return outcomeDownloaded, sums.add(rel, sha)
 }
 
 func fileSize(path string) int64 {
