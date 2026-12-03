@@ -203,7 +203,7 @@ func TestRunSkipsAVideoDeletedMeanwhile(t *testing.T) {
 
 	summary, err := Run(context.Background(), options(f, dir))
 
-	if err != nil || summary.Downloaded != 1 {
+	if err != nil || summary.Downloaded != 1 || summary.Skipped != 0 || summary.Gone != 1 {
 		t.Fatalf("summary = %+v, err = %v", summary, err)
 	}
 	if strings.Contains(readFile(t, filepath.Join(dir, "SHA256SUMS")), "vid_gone") {
