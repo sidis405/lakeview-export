@@ -214,6 +214,24 @@ func TestRunSkipsAVideoDeletedMeanwhile(t *testing.T) {
 	}
 }
 
+func TestRunRemovesTheLeftoverPartOfAVideoDeletedMeanwhile(t *testing.T) {
+	f := newFakeLakeview(t)
+	f.addObject("vid_gone", "vid_gone/source.mp4", "b")
+	f.goneVideos = map[string]bool{"vid_gone": true}
+	dir := t.TempDir()
+	saveState(t, dir, `{"export_id":"exp_1","tiers":["assets"],"metadata_done":true}`)
+	savePart(t, dir, "vid_gone/source.mp4", "partial")
+
+	summary, err := Run(context.Background(), options(f, dir))
+
+	if err != nil || summary.Gone != 1 {
+		t.Fatalf("summary = %+v, err = %v", summary, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "files", "vid_gone", "source.mp4.part")); !os.IsNotExist(err) {
+		t.Fatalf("the .part of a deleted Video is still on disk, stat err = %v", err)
+	}
+}
+
 // overlapCheckingLog fails the test if two goroutines are inside Write at once.
 type overlapCheckingLog struct {
 	in   atomic.Int32
