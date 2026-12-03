@@ -117,6 +117,8 @@ func downloadObject(ctx context.Context, o Options, urls *urlSource, sums *sumsF
 		if errors.Is(err, errGone) {
 			// The Video was deleted after the export was built; the next export won't list it.
 			fmt.Fprintf(o.Log, "%s was deleted since the export was built; skipped\n", obj.Key)
+			// An earlier interrupted run may have left a partial file, which nothing will ever resume.
+			_ = os.Remove(part)
 			return outcomeGone, nil
 		}
 		// The caps are for a file that makes no progress. A long download that keeps moving may
